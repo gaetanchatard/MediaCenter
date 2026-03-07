@@ -21,11 +21,12 @@ echo [1/3] Installation des dependances...
 pip install -r requirements.txt --quiet
 pip install pyinstaller --quiet
 
+:: Fermer l'application si elle tourne (sinon l'exe est verrouillé)
+taskkill /f /im MediaCenter.exe >nul 2>&1
+
 :: Nettoyer les anciens builds
-if exist "dist\MediaCenter.exe" (
-    echo [2/3] Nettoyage de l'ancien build...
-    del /f /q "dist\MediaCenter.exe" 2>nul
-)
+echo [2/3] Nettoyage de l'ancien build...
+if exist "dist\MediaCenter.exe" del /f /q "dist\MediaCenter.exe" 2>nul
 if exist "build" rmdir /s /q "build" 2>nul
 
 :: Build

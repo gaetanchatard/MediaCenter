@@ -38,6 +38,7 @@ class ContinueView(QWidget):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(scroll)
 
         self._container = QWidget()
@@ -71,4 +72,9 @@ class ContinueView(QWidget):
         for item in items:
             row = InProgressItem(item, self._container)
             row.resume_requested.connect(self.resume_requested)
+            row.reset_requested.connect(self._on_reset_progress)
             self._list_layout.insertWidget(self._list_layout.count() - 1, row)
+
+    def _on_reset_progress(self, item: dict):
+        self.db.reset_progress(item["filepath"], item["media_type"])
+        self.refresh()

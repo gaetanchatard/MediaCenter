@@ -109,6 +109,8 @@ class ScannerWorker(QThread):
         try:
             nb_series = 0
             nb_movies = 0
+            found_episode_fps: set = set()
+            found_movie_fps: set = set()
 
             if self.series_folder:
                 self.progress.emit("Scan des séries en cours…")
@@ -120,7 +122,9 @@ class ScannerWorker(QThread):
                     )
                     for i, ep in enumerate(episodes):
                         self.db.upsert_episode(series_id, ep.name, str(ep), i)
+                        found_episode_fps.add(str(ep))
                     nb_series += 1
+                self.db.cleanup_orphaned_episodes(self.series_folder, found_episode_fps)
 
             if self.movies_folder:
                 self.progress.emit("Scan des films en cours…")
@@ -129,13 +133,17 @@ class ScannerWorker(QThread):
                 for movie_name, filepath in standalone:
                     self.progress.emit(f"Film : {movie_name}")
                     self.db.upsert_movie(movie_name, str(filepath), None, 0)
+                    found_movie_fps.add(str(filepath))
                     nb_movies += 1
 
                 for collection_name, movies in collections:
                     self.progress.emit(f"Collection : {collection_name}")
                     for i, (movie_name, filepath) in enumerate(movies):
                         self.db.upsert_movie(movie_name, str(filepath), collection_name, i)
+                        found_movie_fps.add(str(filepath))
                     nb_movies += len(movies)
+
+                self.db.cleanup_orphaned_movies(self.movies_folder, found_movie_fps)
 
             self.finished.emit(nb_series, nb_movies)
 

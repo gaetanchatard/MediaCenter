@@ -170,6 +170,8 @@ class ControlsBar(QWidget):
     back_requested = pyqtSignal()
     skip_intro_requested = pyqtSignal()
     skip_outro_requested = pyqtSignal()
+    prev_ep_requested = pyqtSignal()
+    next_ep_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -198,6 +200,13 @@ class ControlsBar(QWidget):
         self._back_btn.clicked.connect(self.back_requested)
         btn_row.addWidget(self._back_btn)
 
+        # Épisode précédent
+        self._prev_ep_btn = self._mk_btn("⏮ Ep. préc.", "icon_btn")
+        self._prev_ep_btn.setToolTip("Épisode précédent")
+        self._prev_ep_btn.clicked.connect(self.prev_ep_requested)
+        self._prev_ep_btn.hide()
+        btn_row.addWidget(self._prev_ep_btn)
+
         # Reculer 10s
         self._rew_btn = self._mk_btn("⏮10s", "icon_btn")
         self._rew_btn.setToolTip("Reculer 10 s")
@@ -216,6 +225,13 @@ class ControlsBar(QWidget):
         self._fwd_btn = self._mk_btn("10s⏭", "icon_btn")
         self._fwd_btn.setToolTip("Avancer 10 s")
         btn_row.addWidget(self._fwd_btn)
+
+        # Épisode suivant
+        self._next_ep_btn = self._mk_btn("Ep. suiv. ⏭", "icon_btn")
+        self._next_ep_btn.setToolTip("Épisode suivant")
+        self._next_ep_btn.clicked.connect(self.next_ep_requested)
+        self._next_ep_btn.hide()
+        btn_row.addWidget(self._next_ep_btn)
 
         btn_row.addStretch()
 
@@ -262,6 +278,14 @@ class ControlsBar(QWidget):
     def fwd_btn(self):
         return self._fwd_btn
 
+    @property
+    def prev_ep_btn(self):
+        return self._prev_ep_btn
+
+    @property
+    def next_ep_btn(self):
+        return self._next_ep_btn
+
     def set_playing(self, playing: bool):
         self._play_btn.setText("⏸" if playing else "▶")
 
@@ -290,12 +314,14 @@ class VideoPlayer(QWidget):
     Signaux publics :
         back_requested()         — l'utilisateur veut revenir
         next_requested()         — passer au suivant
+        prev_requested()         — passer au précédent
         position_saved(str, float, float)  — filepath, pos_sec, dur_sec
         media_watched(str)       — filepath (>90 % regardé)
     """
 
     back_requested  = pyqtSignal()
     next_requested  = pyqtSignal()
+    prev_requested  = pyqtSignal()
     position_saved  = pyqtSignal(str, float, float)   # filepath, pos, dur
     media_watched   = pyqtSignal(str)                  # filepath
 
@@ -305,6 +331,7 @@ class VideoPlayer(QWidget):
     _vlc_length  = pyqtSignal(int)   # ms
     _vlc_playing = pyqtSignal()
     _vlc_paused  = pyqtSignal()
+    _vlc_error   = pyqtSignal()
 
     def __init__(self, db, parent=None):
         super().__init__(parent)
@@ -319,6 +346,8 @@ class VideoPlayer(QWidget):
         self._total_ms = 0
         self._is_playing = False
         self._is_fullscreen = False
+        self._prev_filepath = ""
+        self._prev_title = ""
         self._next_filepath = ""
         self._next_title = ""
         self._watched_threshold = 0.90
@@ -330,6 +359,9 @@ class VideoPlayer(QWidget):
         self._intro_skipped = False
         self._outro_skipped = False
         self._save_counter = 0
+        self._skip_intro_should_show = False
+        self._skip_outro_should_show = False
+        self._last_cursor_pos = None
 
         # VLC
         if VLC_AVAILABLE:
@@ -359,6 +391,11 @@ class VideoPlayer(QWidget):
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(500)
         self._poll_timer.timeout.connect(self._poll_position)
+
+        # Polling position souris (VLC capte les events Qt sur la zone vidéo)
+        self._mouse_poll_timer = QTimer(self)
+        self._mouse_poll_timer.setInterval(100)
+        self._mouse_poll_timer.timeout.connect(self._poll_mouse_position)
 
     # ── Construction UI ────────────────────────────────────────────────────────
 
@@ -410,6 +447,8 @@ class VideoPlayer(QWidget):
         c.back_requested.connect(self._on_back)
         c.rew_btn.clicked.connect(lambda: self._skip_seconds(-10))
         c.fwd_btn.clicked.connect(lambda: self._skip_seconds(10))
+        c.prev_ep_btn.clicked.connect(self._on_prev_episode)
+        c.next_ep_btn.clicked.connect(self._on_next_episode)
 
         # Signaux VLC privés → slots dans le thread Qt
         self._vlc_end.connect(self._on_media_end)
@@ -417,6 +456,13 @@ class VideoPlayer(QWidget):
         self._vlc_length.connect(self._on_length_changed)
         self._vlc_playing.connect(lambda: self._controls.set_playing(True))
         self._vlc_paused.connect(lambda: self._controls.set_playing(False))
+        self._vlc_error.connect(self._on_vlc_error)
+
+        # Empêcher les boutons de contrôle de voler le focus clavier au player
+        self._controls.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        from PyQt6.QtWidgets import QWidget as _QW
+        for w in self._controls.findChildren(_QW):
+            w.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     # ── VLC ────────────────────────────────────────────────────────────────────
 
@@ -430,6 +476,8 @@ class VideoPlayer(QWidget):
                         lambda e: self._vlc_paused.emit())
         em.event_attach(vlc.EventType.MediaPlayerLengthChanged,
                         lambda e: self._vlc_length.emit(self._mp.get_length()))
+        em.event_attach(vlc.EventType.MediaPlayerEncounteredError,
+                        lambda e: self._vlc_error.emit())
 
     def _embed_vlc(self):
         if not self._mp:
@@ -457,6 +505,8 @@ class VideoPlayer(QWidget):
         self,
         filepath: str,
         start_position: float = 0,
+        prev_filepath: str = "",
+        prev_title: str = "",
         next_filepath: str = "",
         next_title: str = "",
     ):
@@ -464,12 +514,33 @@ class VideoPlayer(QWidget):
         if not VLC_AVAILABLE or not self._mp:
             return
 
+        # Vérification accessibilité du fichier
+        import os
+        from PyQt6.QtWidgets import QMessageBox
+        p = Path(filepath)
+        if not p.exists():
+            QMessageBox.warning(
+                self, "Fichier introuvable",
+                f"Le fichier est introuvable :\n\n{p.name}",
+            )
+            return
+        if not os.access(filepath, os.R_OK):
+            QMessageBox.warning(
+                self, "Accès refusé",
+                f"Impossible de lire le fichier (accès refusé) :\n\n{p.name}",
+            )
+            return
+
         self._filepath = filepath
+        self._prev_filepath = prev_filepath
+        self._prev_title = prev_title
         self._next_filepath = next_filepath
         self._next_title = next_title
         self._intro_skipped = False
         self._outro_skipped = False
         self._next_overlay.stop()
+        self._controls.prev_ep_btn.setVisible(bool(prev_filepath))
+        self._controls.next_ep_btn.setVisible(bool(next_filepath))
 
         # Charger le média (URI pour compatibilité Windows/chemins Unicode)
         media = self._vlc_inst.media_new(self._to_uri(filepath))
@@ -489,16 +560,20 @@ class VideoPlayer(QWidget):
         self._controls.set_playing(True)
         self._save_timer.start()
         self._poll_timer.start()
+        self._mouse_poll_timer.start()
         self._show_controls()
 
     def stop(self):
         self._save_position()
         if self._mp:
             self._mp.stop()
+            self._mp.set_media(None)   # Libère le verrou fichier sur Windows
         self._poll_timer.stop()
         self._save_timer.stop()
+        self._mouse_poll_timer.stop()
         self._is_playing = False
         self._next_overlay.stop()
+        self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def toggle_play_pause(self):
         if not self._mp:
@@ -544,13 +619,20 @@ class VideoPlayer(QWidget):
     # ── Skip intro / outro ─────────────────────────────────────────────────────
 
     def _do_skip_intro(self):
-        self._skip_seconds(self._skip_intro_sec)
+        if not self._mp:
+            return
+        target_ms = int(self._skip_intro_sec * 1000)
+        current_ms = self._mp.get_time()
+        if target_ms > current_ms:
+            self._mp.set_time(target_ms)
         self._intro_skipped = True
+        self._skip_intro_should_show = False
         self._skip_intro_btn.hide()
-        self._toast.show_message(f"⏭ Intro skippée (+{self._skip_intro_sec}s)")
+        self._toast.show_message(f"⏭ Intro skippée (→ {self._sec_to_str(self._skip_intro_sec)})")
 
     def _do_skip_outro(self):
         self._outro_skipped = True
+        self._skip_outro_should_show = False
         self._skip_outro_btn.hide()
         self._on_media_end()
 
@@ -575,18 +657,49 @@ class VideoPlayer(QWidget):
     def _on_media_end(self):
         """Appelé quand le média se termine."""
         self._save_position(force_watched=True)
+        self._skip_intro_should_show = False
+        self._skip_outro_should_show = False
         self._skip_intro_btn.hide()
         self._skip_outro_btn.hide()
 
         if self._next_filepath:
+            self._show_controls()   # Afficher curseur + contrôles pour l'overlay
             delay = self._next_delay
             self._next_overlay.start(self._next_title or "Suivant", delay)
         else:
             self._is_playing = False
             self._controls.set_playing(False)
+            self._show_controls(permanent=True)
 
     def _on_play_next(self):
         self.next_requested.emit()
+
+    def _on_prev_episode(self):
+        if self._prev_filepath:
+            self.prev_requested.emit()
+
+    def _on_next_episode(self):
+        if self._next_filepath:
+            self.next_requested.emit()
+
+    def _on_vlc_error(self):
+        """Appelé quand VLC rencontre une erreur de lecture (fichier corrompu, codec manquant…)."""
+        from PyQt6.QtWidgets import QMessageBox
+        self._poll_timer.stop()
+        self._save_timer.stop()
+        self._mouse_poll_timer.stop()
+        self._is_playing = False
+        self._controls.set_playing(False)
+        self._show_controls(permanent=True)
+
+        fname = Path(self._filepath).name if self._filepath else "inconnu"
+        QMessageBox.critical(
+            self,
+            "Erreur de lecture",
+            f"Impossible de lire le fichier :\n\n{fname}\n\n"
+            "Le fichier est peut-être corrompu, dans un format non supporté,\n"
+            "ou les codecs nécessaires sont manquants.",
+        )
 
     # ── Skip buttons visibilité ────────────────────────────────────────────────
 
@@ -598,21 +711,24 @@ class VideoPlayer(QWidget):
         total_sec = total_ms / 1000
         remaining_sec = total_sec - pos_sec
 
-        # Skip Intro : entre 5s et 5 minutes
-        show_intro = (5 < pos_sec < 300) and not self._intro_skipped
-        if show_intro and self._auto_skip_intro and not self._intro_skipped:
+        # Skip Intro : entre 5s et 5 minutes (début de l'épisode seulement)
+        intro_should = (5 < pos_sec < 300) and not self._intro_skipped
+        if intro_should and self._auto_skip_intro:
             self._do_skip_intro()
-            show_intro = False
-        if show_intro != self._skip_intro_btn.isVisible():
-            self._skip_intro_btn.setVisible(show_intro)
+            intro_should = False
+        self._skip_intro_should_show = intro_should
 
-        # Skip Outro : entre 30s et 5 minutes avant la fin
-        show_outro = (30 < remaining_sec < 300) and not self._outro_skipped
-        if show_outro and self._auto_skip_outro and not self._outro_skipped and self._next_filepath:
+        # Skip Outro : pendant les dernières skip_outro_sec secondes
+        outro_should = (0 < remaining_sec <= self._skip_outro_sec) and not self._outro_skipped
+        if outro_should and self._auto_skip_outro and self._next_filepath:
             self._do_skip_outro()
-            show_outro = False
-        if show_outro != self._skip_outro_btn.isVisible():
-            self._skip_outro_btn.setVisible(show_outro)
+            outro_should = False
+        self._skip_outro_should_show = outro_should
+
+        # Visibilité réelle : uniquement si les contrôles sont affichés
+        controls_visible = self._controls.isVisible()
+        self._skip_intro_btn.setVisible(intro_should and controls_visible)
+        self._skip_outro_btn.setVisible(outro_should and controls_visible)
 
         # Marquage "vu"
         ratio = pos_sec / total_sec if total_sec > 0 else 0
@@ -674,6 +790,9 @@ class VideoPlayer(QWidget):
 
     def _show_controls(self, permanent: bool = False):
         self._controls.show()
+        self._skip_intro_btn.setVisible(self._skip_intro_should_show)
+        self._skip_outro_btn.setVisible(self._skip_outro_should_show)
+        self.setCursor(Qt.CursorShape.ArrowCursor)
         self._hide_timer.stop()
         if not permanent and self._is_playing:
             self._hide_timer.start()
@@ -681,8 +800,21 @@ class VideoPlayer(QWidget):
     def _auto_hide_controls(self):
         if self._is_playing:
             self._controls.hide()
+            self._skip_intro_btn.hide()
+            self._skip_outro_btn.hide()
+            self.setCursor(Qt.CursorShape.BlankCursor)
 
     # ── Mouse / keyboard ──────────────────────────────────────────────────────
+
+    def _poll_mouse_position(self):
+        """Détecte le mouvement souris même quand VLC capte les événements Qt."""
+        from PyQt6.QtGui import QCursor
+        pos = QCursor.pos()
+        if pos != self._last_cursor_pos:
+            self._last_cursor_pos = pos
+            local_pos = self.mapFromGlobal(pos)
+            if self.rect().contains(local_pos):
+                self._show_controls()
 
     def mouseMoveEvent(self, event: QMouseEvent):
         self._show_controls()

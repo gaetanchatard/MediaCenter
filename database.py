@@ -170,6 +170,18 @@ class Database:
         ).fetchone()
         return dict(row) if row else None
 
+    def get_prev_episode(self, series_id: int, current_order: int) -> Optional[Dict]:
+        row = self.conn.execute(
+            """
+            SELECT * FROM episodes
+            WHERE series_id=? AND episode_order < ?
+            ORDER BY episode_order DESC
+            LIMIT 1
+            """,
+            (series_id, current_order),
+        ).fetchone()
+        return dict(row) if row else None
+
     # ── Episodes ─────────────────────────────────────────────────────────────
 
     def upsert_episode(
@@ -276,6 +288,20 @@ class Database:
         ).fetchone()
         return dict(row) if row else None
 
+    def get_prev_movie_in_collection(
+        self, collection_name: str, current_order: int
+    ) -> Optional[Dict]:
+        row = self.conn.execute(
+            """
+            SELECT * FROM movies
+            WHERE collection_name=? AND movie_order < ?
+            ORDER BY movie_order DESC
+            LIMIT 1
+            """,
+            (collection_name, current_order),
+        ).fetchone()
+        return dict(row) if row else None
+
     def update_movie_position(
         self, filepath: str, position: float, duration: float = 0
     ):
@@ -352,6 +378,156 @@ class Database:
         result = [dict(r) for r in episodes] + [dict(r) for r in movies]
         result.sort(key=lambda x: x.get("last_watched_at") or "", reverse=True)
         return result
+
+    # ── Cleanup orphelins ─────────────────────────────────────────────────────
+
+    def cleanup_orphaned_movies(self, movies_folder: str, found_filepaths: set) -> int:
+        import os
+        folder = Path(movies_folder)
+        found_norm = {os.path.normcase(str(Path(fp))) for fp in found_filepaths}
+        rows = self.conn.execute("SELECT filepath FROM movies").fetchall()
+        to_delete = []
+        for r in rows:
+            fp = r["filepath"]
+            try:
+                in_folder = Path(fp).is_relative_to(folder)
+            except ValueError:
+                in_folder = False
+            if in_folder and os.path.normcase(fp) not in found_norm:
+                to_delete.append(fp)
+        for fp in to_delete:
+            self.conn.execute("DELETE FROM movies WHERE filepath=?", (fp,))
+        self.conn.commit()
+        return len(to_delete)
+
+    def cleanup_orphaned_episodes(self, series_folder: str, found_filepaths: set) -> int:
+        import os
+        folder = Path(series_folder)
+        found_norm = {os.path.normcase(str(Path(fp))) for fp in found_filepaths}
+        rows = self.conn.execute("SELECT filepath FROM episodes").fetchall()
+        to_delete = []
+        for r in rows:
+            fp = r["filepath"]
+            try:
+                in_folder = Path(fp).is_relative_to(folder)
+            except ValueError:
+                in_folder = False
+            if in_folder and os.path.normcase(fp) not in found_norm:
+                to_delete.append(fp)
+        for fp in to_delete:
+            self.conn.execute("DELETE FROM episodes WHERE filepath=?", (fp,))
+        self.conn.commit()
+        return len(to_delete)
+
+    # ── Réordonnancement ──────────────────────────────────────────────────────
+
+    def update_episodes_order(self, ordered_filepaths: list):
+        for i, fp in enumerate(ordered_filepaths):
+            self.conn.execute("UPDATE episodes SET episode_order=? WHERE filepath=?", (i, fp))
+        self.conn.commit()
+
+    def update_movies_order(self, ordered_filepaths: list):
+        for i, fp in enumerate(ordered_filepaths):
+            self.conn.execute("UPDATE movies SET movie_order=? WHERE filepath=?", (i, fp))
+        self.conn.commit()
+
+    # ── Renommage ─────────────────────────────────────────────────────────────
+
+    def rename_movie_file(self, old_fp: str, new_fp: str, new_name: str):
+        self.conn.execute(
+            "UPDATE movies SET filepath=?, name=? WHERE filepath=?",
+            (new_fp, new_name, old_fp),
+        )
+        self.conn.commit()
+
+    def rename_episode_file(self, old_fp: str, new_fp: str, new_filename: str):
+        self.conn.execute(
+            "UPDATE episodes SET filepath=?, filename=? WHERE filepath=?",
+            (new_fp, new_filename, old_fp),
+        )
+        self.conn.commit()
+
+    def rename_collection_folder(
+        self, old_fp_prefix: str, new_fp_prefix: str, old_name: str, new_name: str
+    ):
+        rows = self.conn.execute(
+            "SELECT filepath FROM movies WHERE collection_name=?", (old_name,)
+        ).fetchall()
+        for r in rows:
+            old_fp = r["filepath"]
+            new_fp = new_fp_prefix + old_fp[len(old_fp_prefix):]
+            self.conn.execute(
+                "UPDATE movies SET filepath=?, collection_name=? WHERE filepath=?",
+                (new_fp, new_name, old_fp),
+            )
+        self.conn.commit()
+
+    def rename_series_folder(self, old_folder: str, new_folder: str, new_name: str):
+        self.conn.execute(
+            "UPDATE series SET folder_path=?, name=? WHERE folder_path=?",
+            (new_folder, new_name, old_folder),
+        )
+        # Récupérer les épisodes via le nouveau folder_path (déjà mis à jour)
+        rows = self.conn.execute(
+            """
+            SELECT e.filepath FROM episodes e
+            JOIN series s ON s.id = e.series_id
+            WHERE s.folder_path=?
+            """,
+            (new_folder,),
+        ).fetchall()
+        for r in rows:
+            old_fp = r["filepath"]
+            new_fp = new_folder + old_fp[len(old_folder):]
+            self.conn.execute(
+                "UPDATE episodes SET filepath=? WHERE filepath=?",
+                (new_fp, old_fp),
+            )
+        self.conn.commit()
+
+    # ── Suppression ──────────────────────────────────────────────────────────
+
+    def delete_episode(self, filepath: str):
+        self.conn.execute("DELETE FROM episodes WHERE filepath=?", (filepath,))
+        self.conn.commit()
+
+    def delete_movie(self, filepath: str):
+        self.conn.execute("DELETE FROM movies WHERE filepath=?", (filepath,))
+        self.conn.commit()
+
+    def delete_collection(self, collection_name: str):
+        self.conn.execute("DELETE FROM movies WHERE collection_name=?", (collection_name,))
+        self.conn.commit()
+
+    def delete_series(self, series_id: int):
+        # Les épisodes sont supprimés en cascade (ON DELETE CASCADE)
+        self.conn.execute("DELETE FROM series WHERE id=?", (series_id,))
+        self.conn.commit()
+
+    # ── Déplacer film vers collection ─────────────────────────────────────────
+
+    def move_movie_to_collection(
+        self, filepath: str, new_filepath: str, collection_name: str, movie_order: int
+    ):
+        self.conn.execute(
+            "UPDATE movies SET filepath=?, collection_name=?, movie_order=? WHERE filepath=?",
+            (new_filepath, collection_name, movie_order, filepath),
+        )
+        self.conn.commit()
+
+    def reset_progress(self, filepath: str, media_type: str):
+        """Efface la progression d'un seul fichier (last_position → 0, watched → 0)."""
+        if media_type == "episode":
+            self.conn.execute(
+                "UPDATE episodes SET last_position=0, watched=0, last_watched_at=NULL WHERE filepath=?",
+                (filepath,),
+            )
+        else:
+            self.conn.execute(
+                "UPDATE movies SET last_position=0, watched=0, last_watched_at=NULL WHERE filepath=?",
+                (filepath,),
+            )
+        self.conn.commit()
 
     # ── Reset ─────────────────────────────────────────────────────────────────
 

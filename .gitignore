@@ -51,6 +51,8 @@ $RECYCLE.BIN/
 .AppleDouble
 .LSOverride
 
+.claude
+
 # ── Logs & temporaires ────────────────────────────────────────────────────────
 *.log
 *.tmp

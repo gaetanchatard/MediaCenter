@@ -409,6 +409,61 @@ QMessageBox QPushButton {
     min-height: 30px;
 }
 
+/* ── Media list items (films & séries) ───────────────────────── */
+
+QFrame#list_item_file {
+    background-color: #1a1a30;
+    border: none;
+    border-bottom: 1px solid #1e1e3a;
+}
+
+QFrame#list_item_file:hover {
+    background-color: #22223e;
+}
+
+QFrame#list_item_folder {
+    background-color: #131325;
+    border: none;
+    border-bottom: 1px solid #1e1e3a;
+}
+
+QFrame#list_item_folder:hover {
+    background-color: #1b1b38;
+}
+
+#list_item_icon {
+    font-size: 15px;
+    color: #5a6bb0;
+    background-color: transparent;
+}
+
+#list_item_title {
+    font-size: 14px;
+    color: #e0e0ff;
+    background-color: transparent;
+}
+
+#list_item_status {
+    font-size: 12px;
+    color: #606090;
+    background-color: transparent;
+    min-width: 120px;
+}
+
+#list_item_badge {
+    font-size: 11px;
+    color: #7b8cde;
+    font-weight: bold;
+    background-color: transparent;
+    padding: 0 4px;
+}
+
+#list_item_arrow {
+    font-size: 22px;
+    color: #44447a;
+    background-color: transparent;
+}
+
 /* ── Episode list items ───────────────────────────────────────── */
 
 QFrame#episode_item {

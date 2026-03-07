@@ -174,6 +174,7 @@ class MainWindow(QMainWindow):
         # Player
         self._player.back_requested.connect(self._on_player_back)
         self._player.next_requested.connect(self._play_next)
+        self._player.prev_requested.connect(self._play_prev)
         self._player.position_saved.connect(self._on_position_saved)
         self._player.media_watched.connect(self._on_media_watched)
 
@@ -220,7 +221,10 @@ class MainWindow(QMainWindow):
         }
         self._current_movie_info = None
 
-        # Trouver l'épisode suivant
+        # Trouver l'épisode précédent et suivant
+        prev_ep = self.db.get_prev_episode(ep["series_id"], ep["episode_order"])
+        prev_fp = prev_ep["filepath"] if prev_ep else ""
+        prev_title = prev_ep["filename"] if prev_ep else ""
         next_ep = self.db.get_next_episode(ep["series_id"], ep["episode_order"])
         next_fp = next_ep["filepath"] if next_ep else ""
         next_title = next_ep["filename"] if next_ep else ""
@@ -234,6 +238,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(50, lambda: self._player.play_file(
             filepath=filepath,
             start_position=start_pos,
+            prev_filepath=prev_fp,
+            prev_title=prev_title,
             next_filepath=next_fp,
             next_title=next_title,
         ))
@@ -270,10 +276,14 @@ class MainWindow(QMainWindow):
         self._current_episode_info = None
 
         coll = movie.get("collection_name")
+        prev_movie = None
         next_movie = None
         if coll:
+            prev_movie = self.db.get_prev_movie_in_collection(coll, movie["movie_order"])
             next_movie = self.db.get_next_movie_in_collection(coll, movie["movie_order"])
 
+        prev_fp = prev_movie["filepath"] if prev_movie else ""
+        prev_title = prev_movie["name"] if prev_movie else ""
         next_fp = next_movie["filepath"] if next_movie else ""
         next_title = next_movie["name"] if next_movie else ""
 
@@ -285,6 +295,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(50, lambda: self._player.play_file(
             filepath=filepath,
             start_position=start_pos,
+            prev_filepath=prev_fp,
+            prev_title=prev_title,
             next_filepath=next_fp,
             next_title=next_title,
         ))
@@ -321,6 +333,22 @@ class MainWindow(QMainWindow):
             self._stack.setCurrentIndex(PAGE_COLLECTION)
         else:
             self._goto(PAGE_MOVIES)
+
+    def _play_prev(self):
+        """Le player demande à passer au contenu précédent."""
+        if self._current_episode_info:
+            info = self._current_episode_info
+            prev_ep = self.db.get_prev_episode(info["series_id"], info["episode_order"])
+            if prev_ep:
+                self._play_episode(prev_ep["filepath"], 0)
+
+        elif self._current_movie_info:
+            info = self._current_movie_info
+            coll = info.get("collection_name")
+            if coll:
+                prev_m = self.db.get_prev_movie_in_collection(coll, info["movie_order"])
+                if prev_m:
+                    self._play_collection_movie(prev_m["filepath"], 0)
 
     def _play_next(self):
         """Le player demande à passer au contenu suivant."""
